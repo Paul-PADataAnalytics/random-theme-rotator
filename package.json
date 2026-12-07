@@ -1,0 +1,64 @@
+{
+  "name": "random-theme-rotator",
+  "displayName": "Random Theme Rotator",
+  "description": "Changes VS Code to a random installed theme every 15 minutes.",
+  "version": "0.1.0",
+  "publisher": "paul-padataanalytics",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.89.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onCommand:random-theme.rotate-now",
+    "onCommand:random-theme.copy-installed-themes"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "random-theme.rotate-now",
+        "title": "Random Theme: Rotate Now"
+      },
+      {
+        "command": "random-theme.copy-installed-themes",
+        "title": "Random Theme: Copy Installed Themes"
+      }
+    ],
+    "configuration": {
+      "title": "Random Theme Rotator",
+      "properties": {
+        "randomTheme.intervalMinutes": {
+          "type": "number",
+          "default": 15,
+          "minimum": 1,
+          "description": "How often to rotate to a random installed theme, in minutes."
+        },
+        "randomTheme.themes": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true,
+          "description": "Optional theme names to rotate through. Use this for client-side themes that a Remote window cannot discover automatically."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "vscode:prepublish": "npm run compile",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^20.12.12",
+    "@types/vscode": "^1.89.0",
+    "@vscode/vsce": "^3.7.0",
+    "typescript": "^5.4.5"
+  }
+}
