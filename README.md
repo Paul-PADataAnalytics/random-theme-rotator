@@ -53,6 +53,13 @@ a random direction by one to five points. Changes are applied live through
 VS Code's color customization settings; no theme file needs to be copied and
 VS Code does not need to reload.
 
+The extension adds the live theme and color customization settings to
+`settingsSync.ignoredSettings` before starting rotation or mutation. This
+prevents frequent local visual changes from being uploaded by VS Code Settings
+Sync while preserving any entries already ignored by the user. The extension's
+stable configuration settings, such as its interval, continue to synchronize
+normally.
+
 Configure this with:
 
 - `randomTheme.mutation.enabled`
@@ -66,5 +73,5 @@ before the extension started.
 VS Code does not expose the resolved color palette through its public
 extension API. The extension therefore reads the active theme contribution
 from its file, mutates its workbench, syntax, and semantic colors, and applies
-the result as live in-memory customization settings. A theme file that is not
-visible to the extension host cannot be mutated.
+the result as live customization settings. A theme file that is not visible to
+the extension host cannot be mutated.

@@ -11,6 +11,12 @@ import {
 } from "./themeMutation";
 
 const output = vscode.window.createOutputChannel("Random Theme Rotator");
+const liveThemeSettings = [
+  "workbench.colorTheme",
+  "workbench.colorCustomizations",
+  "editor.tokenColorCustomizations",
+  "editor.semanticTokenColorCustomizations"
+];
 const builtInThemes = [
   "Default Dark+",
   "Default Dark Modern",
@@ -134,6 +140,44 @@ function getCurrentTheme(): string {
   );
 }
 
+async function ignoreLiveThemeSettingsInSync(): Promise<void> {
+  const syncConfiguration =
+    vscode.workspace.getConfiguration("settingsSync");
+  const ignoredSettings = syncConfiguration.get<unknown>(
+    "ignoredSettings",
+    []
+  );
+
+  if (!Array.isArray(ignoredSettings)) {
+    throw new Error("settingsSync.ignoredSettings must be an array");
+  }
+
+  const mergedSettings = Array.from(
+    new Set([
+      ...ignoredSettings.filter(
+        (setting): setting is string => typeof setting === "string"
+      ),
+      ...liveThemeSettings
+    ])
+  );
+
+  if (
+    mergedSettings.length === ignoredSettings.length &&
+    mergedSettings.every((setting, index) => setting === ignoredSettings[index])
+  ) {
+    return;
+  }
+
+  await syncConfiguration.update(
+    "ignoredSettings",
+    mergedSettings,
+    vscode.ConfigurationTarget.Global
+  );
+  output.appendLine(
+    "Excluded live theme and color settings from VS Code Settings Sync."
+  );
+}
+
 async function rotateToRandomTheme(): Promise<void> {
   const themes = await getInstalledThemeLabels();
 
@@ -173,9 +217,20 @@ async function rotateToRandomTheme(): Promise<void> {
   vscode.window.setStatusBarMessage(`Theme changed to ${randomTheme}`, 4000);
 }
 
-export function activate(context: vscode.ExtensionContext): void {
+export async function activate(context: vscode.ExtensionContext): Promise<void> {
   context.subscriptions.push(output);
   output.appendLine("Random Theme Rotator activated.");
+
+  try {
+    await ignoreLiveThemeSettingsInSync();
+  } catch (error) {
+    output.appendLine(
+      `Could not exclude live theme settings from Settings Sync: ${String(
+        error
+      )}`
+    );
+    throw error;
+  }
 
   const themeStatus = vscode.window.createStatusBarItem(
     vscode.StatusBarAlignment.Right,
