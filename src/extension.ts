@@ -2,6 +2,13 @@ import * as vscode from "vscode";
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
+import {
+  applyPalette,
+  discoverThemeFiles,
+  loadThemePalette,
+  mutatePalette,
+  restoreCustomizations
+} from "./themeMutation";
 
 const output = vscode.window.createOutputChannel("Random Theme Rotator");
 const builtInThemes = [
@@ -53,6 +60,10 @@ async function getInstalledThemeLabels(): Promise<string[]> {
   }
 
   const seen = new Set<string>(builtInThemes);
+
+  for (const theme of await discoverThemeFiles()) {
+    seen.add(theme.label);
+  }
 
   for (const extension of vscode.extensions.all) {
     const themes = extension.packageJSON?.contributes?.themes;
@@ -115,6 +126,14 @@ function getRotationIntervalMs(): number {
   return Math.max(1, minutes) * 60 * 1000;
 }
 
+function getCurrentTheme(): string {
+  return (
+    vscode.workspace
+      .getConfiguration("workbench")
+      .get<string>("colorTheme") ?? "Unknown"
+  );
+}
+
 async function rotateToRandomTheme(): Promise<void> {
   const themes = await getInstalledThemeLabels();
 
@@ -138,9 +157,7 @@ async function rotateToRandomTheme(): Promise<void> {
     return;
   }
 
-  const currentTheme = vscode.workspace
-    .getConfiguration("workbench")
-    .get<string>("colorTheme");
+  const currentTheme = getCurrentTheme();
 
   const candidates =
     currentTheme && themes.length > 1
@@ -160,8 +177,202 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(output);
   output.appendLine("Random Theme Rotator activated.");
 
+  const themeStatus = vscode.window.createStatusBarItem(
+    vscode.StatusBarAlignment.Right,
+    101
+  );
+  const countdownStatus = vscode.window.createStatusBarItem(
+    vscode.StatusBarAlignment.Right,
+    100
+  );
+  themeStatus.command = "random-theme.rotate-now";
+  countdownStatus.command = "random-theme.rotate-now";
+  themeStatus.tooltip = "Current theme. Click to rotate now and reset the timer.";
+  countdownStatus.tooltip = "Time until next theme. Click to rotate now and reset the timer.";
+
+  context.subscriptions.push(themeStatus, countdownStatus);
+
+  let rotationTimer: NodeJS.Timeout | undefined;
+  let countdownTimer: NodeJS.Timeout | undefined;
+  let nextRotationAt = Date.now() + getRotationIntervalMs();
+  let rotating = false;
+  let mutating = false;
+  let mutationTimer: NodeJS.Timeout | undefined;
+  let activePalette:
+    | Awaited<ReturnType<typeof loadThemePalette>>
+    | undefined;
+
+  const originalWorkbenchCustomizations = {
+    ...(vscode.workspace
+      .getConfiguration("workbench")
+      .get<Record<string, unknown>>("colorCustomizations", {}) ?? {})
+  };
+  const originalTokenCustomizations = {
+    ...(vscode.workspace
+      .getConfiguration("editor")
+      .get<Record<string, unknown>>("tokenColorCustomizations", {}) ?? {})
+  };
+  const originalSemanticCustomizations = {
+    ...(vscode.workspace
+      .getConfiguration("editor")
+      .get<Record<string, unknown>>(
+        "semanticTokenColorCustomizations",
+        {}
+      ) ?? {})
+  };
+
+  const mutationEnabled = (): boolean =>
+    vscode.workspace
+      .getConfiguration("randomTheme")
+      .get<boolean>("mutation.enabled", true);
+
+  const getMutationIntervalMs = (): number =>
+    Math.max(
+      1,
+      vscode.workspace
+        .getConfiguration("randomTheme")
+        .get<number>("mutation.intervalSeconds", 5)
+    ) * 1000;
+
+  const getMutationDelta = (): number =>
+    Math.max(
+      1,
+      Math.min(
+        255,
+        vscode.workspace
+          .getConfiguration("randomTheme")
+          .get<number>("mutation.maxColorDelta", 5)
+      )
+    );
+
+  const scheduleMutation = (): void => {
+    if (mutationTimer) {
+      clearInterval(mutationTimer);
+      mutationTimer = undefined;
+    }
+
+    if (!mutationEnabled() || !activePalette) {
+      return;
+    }
+
+    mutationTimer = setInterval(() => {
+      void mutateOnce();
+    }, getMutationIntervalMs());
+  };
+
+  const mutateOnce = async (): Promise<void> => {
+    if (!mutationEnabled() || !activePalette || mutating) {
+      return;
+    }
+
+    mutating = true;
+    try {
+      activePalette = mutatePalette(activePalette, getMutationDelta());
+      await applyPalette(
+        activePalette,
+        originalWorkbenchCustomizations,
+        originalTokenCustomizations,
+        originalSemanticCustomizations
+      );
+    } catch (error) {
+      output.appendLine(`Color mutation failed: ${String(error)}`);
+    } finally {
+      mutating = false;
+    }
+  };
+
+  const resetMutationPalette = async (): Promise<void> => {
+    activePalette = await loadThemePalette(getCurrentTheme());
+
+    if (!activePalette) {
+      output.appendLine(
+        `Cannot mutate "${getCurrentTheme()}" because its theme file is not visible to this extension host.`
+      );
+      scheduleMutation();
+      return;
+    }
+
+    output.appendLine(
+      `Loaded ${Object.keys(activePalette.workbench).length} workbench colors and ${activePalette.tokenRules.length} token rules from "${getCurrentTheme()}".`
+    );
+    await applyPalette(
+      activePalette,
+      originalWorkbenchCustomizations,
+      originalTokenCustomizations,
+      originalSemanticCustomizations
+    );
+    scheduleMutation();
+  };
+
+  const updateThemeStatus = (): void => {
+    const theme = getCurrentTheme();
+    themeStatus.text = `$(symbol-color) ${theme}`;
+    themeStatus.show();
+  };
+
+  const updateCountdownStatus = (): void => {
+    const remainingSeconds = Math.max(
+      0,
+      Math.ceil((nextRotationAt - Date.now()) / 1000)
+    );
+    const minutes = Math.floor(remainingSeconds / 60);
+    const seconds = remainingSeconds % 60;
+    countdownStatus.text = `$(clock) ${minutes}:${seconds
+      .toString()
+      .padStart(2, "0")}`;
+    countdownStatus.show();
+  };
+
+  let scheduleRotation: () => void;
+
+  const rotateAndReset = async (): Promise<void> => {
+    if (rotating) {
+      return;
+    }
+
+    rotating = true;
+    try {
+      await rotateToRandomTheme();
+      updateThemeStatus();
+      await resetMutationPalette();
+    } catch (error) {
+      output.appendLine(`Theme rotation failed: ${String(error)}`);
+      void vscode.window.showErrorMessage(
+        `Could not rotate the VS Code theme: ${String(error)}`
+      );
+    } finally {
+      rotating = false;
+      scheduleRotation();
+    }
+  };
+
+  scheduleRotation = (): void => {
+    if (rotationTimer) {
+      clearTimeout(rotationTimer);
+    }
+
+    nextRotationAt = Date.now() + getRotationIntervalMs();
+    updateCountdownStatus();
+    rotationTimer = setTimeout(() => {
+      void rotateAndReset();
+    }, getRotationIntervalMs());
+  };
+
   const commands = [
-    vscode.commands.registerCommand("random-theme.rotate-now", rotateToRandomTheme),
+    vscode.commands.registerCommand("random-theme.rotate-now", rotateAndReset),
+    vscode.commands.registerCommand(
+      "random-theme.toggle-mutation",
+      async () => {
+        const enabled = mutationEnabled();
+        await vscode.workspace
+          .getConfiguration("randomTheme")
+          .update(
+            "mutation.enabled",
+            !enabled,
+            vscode.ConfigurationTarget.Global
+          );
+      }
+    ),
     vscode.commands.registerCommand(
       "random-theme.copy-installed-themes",
       async () => {
@@ -178,23 +389,35 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(...commands);
 
-  let timer: NodeJS.Timeout | undefined;
-
-  const scheduleRotation = (): void => {
-    if (timer) {
-      clearInterval(timer);
-    }
-
-    timer = setInterval(() => {
-      void rotateToRandomTheme();
-    }, getRotationIntervalMs());
-  };
-
+  updateThemeStatus();
   scheduleRotation();
+  countdownTimer = setInterval(updateCountdownStatus, 1000);
+  void resetMutationPalette();
 
   const configListener = vscode.workspace.onDidChangeConfiguration((event) => {
     if (event.affectsConfiguration("randomTheme.intervalMinutes")) {
       scheduleRotation();
+    }
+
+    if (event.affectsConfiguration("workbench.colorTheme")) {
+      updateThemeStatus();
+      void resetMutationPalette();
+    }
+
+    if (event.affectsConfiguration("randomTheme.mutation")) {
+      if (!mutationEnabled()) {
+        if (mutationTimer) {
+          clearInterval(mutationTimer);
+          mutationTimer = undefined;
+        }
+        void restoreCustomizations(
+          originalWorkbenchCustomizations,
+          originalTokenCustomizations,
+          originalSemanticCustomizations
+        );
+      } else {
+        void resetMutationPalette();
+      }
     }
   });
 
@@ -202,8 +425,16 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     new vscode.Disposable(() => {
-      if (timer) {
-        clearInterval(timer);
+      if (rotationTimer) {
+        clearTimeout(rotationTimer);
+      }
+
+      if (countdownTimer) {
+        clearInterval(countdownTimer);
+      }
+
+      if (mutationTimer) {
+        clearInterval(mutationTimer);
       }
     })
   );

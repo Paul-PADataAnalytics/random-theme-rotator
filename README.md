@@ -40,3 +40,31 @@ immediately.
 
 The interval defaults to 15 minutes and can be changed with the
 `randomTheme.intervalMinutes` setting.
+
+The status bar shows the current theme and a countdown to the next rotation.
+Click either status-bar control to rotate immediately and start a fresh
+countdown. Automatic rotations also start a fresh countdown.
+
+## Color mutation
+
+By default, the extension mutates every color exposed by the active theme
+every five seconds. Each red, green, and blue channel independently moves in
+a random direction by one to five points. Changes are applied live through
+VS Code's color customization settings; no theme file needs to be copied and
+VS Code does not need to reload.
+
+Configure this with:
+
+- `randomTheme.mutation.enabled`
+- `randomTheme.mutation.intervalSeconds`
+- `randomTheme.mutation.maxColorDelta`
+
+Run **Random Theme: Toggle Color Mutation** from the Command Palette to pause
+or resume it. Pausing restores the color customization settings that existed
+before the extension started.
+
+VS Code does not expose the resolved color palette through its public
+extension API. The extension therefore reads the active theme contribution
+from its file, mutates its workbench, syntax, and semantic colors, and applies
+the result as live in-memory customization settings. A theme file that is not
+visible to the extension host cannot be mutated.
