@@ -2,7 +2,7 @@
   "name": "random-theme-rotator",
   "displayName": "Random Theme Rotator",
   "description": "Changes VS Code to a random installed theme every 15 minutes.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "paul-padataanalytics",
   "license": "MIT",
   "repository": {
@@ -61,7 +61,7 @@
         "randomTheme.mutation.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Slowly mutate the active theme's workbench and syntax colors."
+          "description": "Slowly mutate the active theme by darkening text colors and lightening UI/background colors."
         },
         "randomTheme.mutation.intervalSeconds": {
           "type": "number",
@@ -74,7 +74,7 @@
           "default": 5,
           "minimum": 1,
           "maximum": 255,
-          "description": "Maximum amount by which each RGB channel can move per mutation."
+          "description": "Maximum amount by which each RGB channel can darken or lighten per mutation."
         }
       }
     }

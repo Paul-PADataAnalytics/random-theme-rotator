@@ -48,10 +48,11 @@ countdown. Automatic rotations also start a fresh countdown.
 ## Color mutation
 
 By default, the extension mutates every color exposed by the active theme
-every five seconds. Each red, green, and blue channel independently moves in
-a random direction by one to five points. Changes are applied live through
-VS Code's color customization settings; no theme file needs to be copied and
-VS Code does not need to reload.
+every five seconds. Syntax, semantic, and other foreground text colors only
+move darker, while workbench UI and background colors only move lighter. Each
+red, green, and blue channel changes independently by one to five points.
+Changes are applied live through VS Code's color customization settings; no
+theme file needs to be copied and VS Code does not need to reload.
 
 The extension adds the live theme and color customization settings to
 `settingsSync.ignoredSettings` before starting rotation or mutation. This

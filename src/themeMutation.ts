@@ -235,7 +235,13 @@ export async function loadThemePalette(
   return theme ? loadThemeFile(theme.filePath) : undefined;
 }
 
-function mutateHexColor(value: string, maximumDelta: number): string {
+type MutationDirection = "darken" | "lighten";
+
+function mutateHexColor(
+  value: string,
+  maximumDelta: number,
+  direction: MutationDirection
+): string {
   const match = value.match(
     /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i
   );
@@ -256,8 +262,8 @@ function mutateHexColor(value: string, maximumDelta: number): string {
   const alpha = hex.slice(6);
   const mutated = channels.map((channel) => {
     const magnitude = 1 + Math.floor(Math.random() * maximumDelta);
-    const direction = Math.random() < 0.5 ? -1 : 1;
-    return Math.max(0, Math.min(255, channel + magnitude * direction))
+    const delta = direction === "darken" ? -magnitude : magnitude;
+    return Math.max(0, Math.min(255, channel + delta))
       .toString(16)
       .padStart(2, "0");
   });
@@ -267,12 +273,13 @@ function mutateHexColor(value: string, maximumDelta: number): string {
 
 function mutateColorRecord(
   colors: Record<string, string>,
-  maximumDelta: number
+  maximumDelta: number,
+  getDirection: (key: string) => MutationDirection
 ): Record<string, string> {
   return Object.fromEntries(
     Object.entries(colors).map(([key, value]) => [
       key,
-      mutateHexColor(value, maximumDelta)
+      mutateHexColor(value, maximumDelta, getDirection(key))
     ])
   );
 }
@@ -282,19 +289,31 @@ export function mutatePalette(
   maximumDelta: number
 ): ThemePalette {
   return {
-    workbench: mutateColorRecord(palette.workbench, maximumDelta),
+    workbench: mutateColorRecord(
+      palette.workbench,
+      maximumDelta,
+      (key) => key.toLowerCase().includes("foreground") ? "darken" : "lighten"
+    ),
     tokenRules: palette.tokenRules.map((rule) => ({
       ...rule,
       settings: Object.fromEntries(
         Object.entries(rule.settings).map(([key, value]) => [
           key,
           typeof value === "string"
-            ? mutateHexColor(value, maximumDelta)
+            ? mutateHexColor(
+                value,
+                maximumDelta,
+                key.toLowerCase() === "background" ? "lighten" : "darken"
+              )
             : value
         ])
       )
     })),
-    semantic: mutateColorRecord(palette.semantic, maximumDelta)
+    semantic: mutateColorRecord(
+      palette.semantic,
+      maximumDelta,
+      () => "darken"
+    )
   };
 }
 
