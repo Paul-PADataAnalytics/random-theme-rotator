@@ -2,7 +2,7 @@
   "name": "random-theme-rotator",
   "displayName": "Random Theme Rotator",
   "description": "Changes VS Code to a random installed theme every 15 minutes.",
-  "version": "0.4.0",
+  "version": "0.4.6",
   "publisher": "paul-padataanalytics",
   "license": "MIT",
   "repository": {
@@ -22,7 +22,8 @@
   "activationEvents": [
     "onStartupFinished",
     "onCommand:random-theme.rotate-now",
-    "onCommand:random-theme.copy-installed-themes"
+    "onCommand:random-theme.copy-installed-themes",
+    "onCommand:random-theme.repair-legacy-colors"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -34,6 +35,10 @@
       {
         "command": "random-theme.copy-installed-themes",
         "title": "Random Theme: Copy Installed Themes"
+      },
+      {
+        "command": "random-theme.repair-legacy-colors",
+        "title": "Random Theme: Repair Legacy Color Customizations"
       },
       {
         "command": "random-theme.toggle-mutation",
@@ -60,8 +65,8 @@
         },
         "randomTheme.mutation.enabled": {
           "type": "boolean",
-          "default": true,
-          "description": "Slowly mutate the active theme by darkening text colors and lightening UI/background colors."
+          "default": false,
+          "description": "Opt in to mutating the active theme by darkening text colors and lightening UI/background colors."
         },
         "randomTheme.mutation.intervalSeconds": {
           "type": "number",
@@ -71,10 +76,10 @@
         },
         "randomTheme.mutation.maxColorDelta": {
           "type": "number",
-          "default": 5,
+          "default": 3,
           "minimum": 1,
-          "maximum": 255,
-          "description": "Maximum amount by which each RGB channel can darken or lighten per mutation."
+          "maximum": 10,
+          "description": "Maximum bounded lightness shift from the original theme color. Hue and saturation are preserved."
         }
       }
     }

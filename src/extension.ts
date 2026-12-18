@@ -6,17 +6,200 @@ import {
   applyPalette,
   discoverThemeFiles,
   loadThemePalette,
+  loadThemePalettes,
   mutatePalette,
   restoreCustomizations
 } from "./themeMutation";
 
 const output = vscode.window.createOutputChannel("Random Theme Rotator");
-const liveThemeSettings = [
-  "workbench.colorTheme",
-  "workbench.colorCustomizations",
-  "editor.tokenColorCustomizations",
-  "editor.semanticTokenColorCustomizations"
-];
+const legacyMutationSnapshotKey =
+  "randomTheme.mutation.originalCustomizations";
+const mutationSnapshotKey =
+  "randomTheme.mutation.workspaceOriginalCustomizations.v2";
+const legacyGlobalSnapshotBackupKey =
+  "randomTheme.mutation.legacyGlobalCustomizations.backup";
+interface CustomizationSnapshot {
+  workbench: Record<string, unknown> | undefined;
+  tokenColors: Record<string, unknown> | undefined;
+  semanticColors: Record<string, unknown> | undefined;
+}
+
+let cleanupOnDeactivate: (() => Promise<void>) | undefined;
+
+function getGlobalCustomization(
+  section: string,
+  setting: string
+): Record<string, unknown> | undefined {
+  const value = vscode.workspace
+    .getConfiguration(section)
+    .inspect<Record<string, unknown>>(setting)?.globalValue;
+  return value ? { ...value } : undefined;
+}
+
+function getWorkspaceCustomization(
+  section: string,
+  setting: string
+): Record<string, unknown> | undefined {
+  const value = vscode.workspace
+    .getConfiguration(section)
+    .inspect<Record<string, unknown>>(setting)?.workspaceValue;
+  return value ? { ...value } : undefined;
+}
+
+function readCustomizationSnapshot(): CustomizationSnapshot {
+  return {
+    workbench: getWorkspaceCustomization("workbench", "colorCustomizations"),
+    tokenColors: getWorkspaceCustomization(
+      "editor",
+      "tokenColorCustomizations"
+    ),
+    semanticColors: getWorkspaceCustomization(
+      "editor",
+      "semanticTokenColorCustomizations"
+    )
+  };
+}
+
+function readGlobalCustomizationSnapshot(): CustomizationSnapshot {
+  return {
+    workbench: getGlobalCustomization("workbench", "colorCustomizations"),
+    tokenColors: getGlobalCustomization("editor", "tokenColorCustomizations"),
+    semanticColors: getGlobalCustomization(
+      "editor",
+      "semanticTokenColorCustomizations"
+    )
+  };
+}
+
+function isCustomizationSnapshot(value: unknown): value is CustomizationSnapshot {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+
+  return ["workbench", "tokenColors", "semanticColors"].every((key) => {
+    const customization = (value as Record<string, unknown>)[key];
+    return (
+      customization === undefined ||
+      (typeof customization === "object" && customization !== null)
+    );
+  });
+}
+
+type ThemePalette = NonNullable<
+  Awaited<ReturnType<typeof loadThemePalette>>
+>;
+
+function compactCustomization(
+  customization: Record<string, unknown>
+): Record<string, unknown> | undefined {
+  return Object.keys(customization).length > 0 ? customization : undefined;
+}
+
+function isLegacyGeneratedPayload(snapshot: CustomizationSnapshot): boolean {
+  const tokenRules = Array.isArray(snapshot.tokenColors?.textMateRules)
+    ? snapshot.tokenColors.textMateRules
+    : [];
+  const semanticRules =
+    typeof snapshot.semanticColors?.rules === "object" &&
+    snapshot.semanticColors.rules !== null
+      ? snapshot.semanticColors.rules
+      : {};
+
+  return (
+    Object.keys(snapshot.workbench ?? {}).length >= 300 ||
+    tokenRules.length >= 100 ||
+    (Object.keys(snapshot.workbench ?? {}).length >= 100 &&
+      tokenRules.length >= 20 &&
+      Object.keys(semanticRules).length >= 20)
+  );
+}
+
+function removeLegacyPalette(
+  palettes: Array<ThemePalette & { label: string }>,
+  snapshot: CustomizationSnapshot
+): CustomizationSnapshot | undefined {
+  const snapshotWorkbenchKeys = Object.keys(snapshot.workbench ?? {});
+  const generatedTokenRules = Array.isArray(
+    snapshot.tokenColors?.textMateRules
+  )
+    ? snapshot.tokenColors.textMateRules
+    : [];
+  const generatedSemanticRules =
+    typeof snapshot.semanticColors?.rules === "object" &&
+    snapshot.semanticColors.rules !== null
+      ? (snapshot.semanticColors.rules as Record<string, unknown>)
+      : {};
+  const palette = palettes
+    .map((candidate) => {
+      const workbenchKeys = Object.keys(candidate.workbench);
+      const semanticKeys = Object.keys(candidate.semantic);
+      const looksGenerated =
+        workbenchKeys.length >= 50 &&
+        snapshotWorkbenchKeys.length > 0 &&
+        workbenchKeys.length / snapshotWorkbenchKeys.length >= 0.75 &&
+        workbenchKeys.every((key) => key in (snapshot.workbench ?? {})) &&
+        candidate.tokenRules.length > 0 &&
+        generatedTokenRules.length >= candidate.tokenRules.length &&
+        semanticKeys.every((key) => key in generatedSemanticRules);
+
+      return {
+        candidate,
+        looksGenerated,
+        score:
+          workbenchKeys.length +
+          semanticKeys.length +
+          candidate.tokenRules.length
+      };
+    })
+    .filter((match) => match.looksGenerated)
+    .sort((left, right) => right.score - left.score)[0]?.candidate;
+
+  if (!palette) {
+    return isLegacyGeneratedPayload(snapshot)
+      ? {
+          workbench: undefined,
+          tokenColors: undefined,
+          semanticColors: undefined
+        }
+      : undefined;
+  }
+
+  const workbenchKeys = Object.keys(palette.workbench);
+  const semanticKeys = Object.keys(palette.semantic);
+  const workbench = Object.fromEntries(
+    Object.entries(snapshot.workbench ?? {}).filter(
+      ([key]) => !workbenchKeys.includes(key)
+    )
+  );
+  const remainingTokenRules = generatedTokenRules.slice(
+    palette.tokenRules.length
+  );
+  const tokenColors = { ...snapshot.tokenColors };
+  if (remainingTokenRules.length > 0) {
+    tokenColors.textMateRules = remainingTokenRules;
+  } else {
+    delete tokenColors.textMateRules;
+  }
+
+  const semanticRules = Object.fromEntries(
+    Object.entries(generatedSemanticRules).filter(
+      ([key]) => !semanticKeys.includes(key)
+    )
+  );
+  const semanticColors = { ...snapshot.semanticColors };
+  if (Object.keys(semanticRules).length > 0) {
+    semanticColors.rules = semanticRules;
+  } else {
+    delete semanticColors.rules;
+  }
+
+  return {
+    workbench: compactCustomization(workbench),
+    tokenColors: compactCustomization(tokenColors),
+    semanticColors: compactCustomization(semanticColors)
+  };
+}
+
 const builtInThemes = [
   "Default Dark+",
   "Default Dark Modern",
@@ -140,45 +323,7 @@ function getCurrentTheme(): string {
   );
 }
 
-async function ignoreLiveThemeSettingsInSync(): Promise<void> {
-  const syncConfiguration =
-    vscode.workspace.getConfiguration("settingsSync");
-  const ignoredSettings = syncConfiguration.get<unknown>(
-    "ignoredSettings",
-    []
-  );
-
-  if (!Array.isArray(ignoredSettings)) {
-    throw new Error("settingsSync.ignoredSettings must be an array");
-  }
-
-  const mergedSettings = Array.from(
-    new Set([
-      ...ignoredSettings.filter(
-        (setting): setting is string => typeof setting === "string"
-      ),
-      ...liveThemeSettings
-    ])
-  );
-
-  if (
-    mergedSettings.length === ignoredSettings.length &&
-    mergedSettings.every((setting, index) => setting === ignoredSettings[index])
-  ) {
-    return;
-  }
-
-  await syncConfiguration.update(
-    "ignoredSettings",
-    mergedSettings,
-    vscode.ConfigurationTarget.Global
-  );
-  output.appendLine(
-    "Excluded live theme and color settings from VS Code Settings Sync."
-  );
-}
-
-async function rotateToRandomTheme(): Promise<void> {
+async function rotateToRandomTheme(): Promise<string | undefined> {
   const themes = await getInstalledThemeLabels();
 
   if (themes.length === 0) {
@@ -198,7 +343,7 @@ async function rotateToRandomTheme(): Promise<void> {
           output.show(true);
         }
       });
-    return;
+    return undefined;
   }
 
   const currentTheme = getCurrentTheme();
@@ -212,25 +357,21 @@ async function rotateToRandomTheme(): Promise<void> {
 
   await vscode.workspace
     .getConfiguration("workbench")
-    .update("colorTheme", randomTheme, vscode.ConfigurationTarget.Global);
+    .update(
+      "colorTheme",
+      randomTheme,
+      vscode.workspace.workspaceFolders
+        ? vscode.ConfigurationTarget.Workspace
+        : vscode.ConfigurationTarget.Global
+    );
 
   vscode.window.setStatusBarMessage(`Theme changed to ${randomTheme}`, 4000);
+  return randomTheme;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   context.subscriptions.push(output);
   output.appendLine("Random Theme Rotator activated.");
-
-  try {
-    await ignoreLiveThemeSettingsInSync();
-  } catch (error) {
-    output.appendLine(
-      `Could not exclude live theme settings from Settings Sync: ${String(
-        error
-      )}`
-    );
-    throw error;
-  }
 
   const themeStatus = vscode.window.createStatusBarItem(
     vscode.StatusBarAlignment.Right,
@@ -253,33 +394,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let rotating = false;
   let mutating = false;
   let mutationTimer: NodeJS.Timeout | undefined;
-  let activePalette:
+  let basePalette:
     | Awaited<ReturnType<typeof loadThemePalette>>
     | undefined;
-
-  const originalWorkbenchCustomizations = {
-    ...(vscode.workspace
-      .getConfiguration("workbench")
-      .get<Record<string, unknown>>("colorCustomizations", {}) ?? {})
-  };
-  const originalTokenCustomizations = {
-    ...(vscode.workspace
-      .getConfiguration("editor")
-      .get<Record<string, unknown>>("tokenColorCustomizations", {}) ?? {})
-  };
-  const originalSemanticCustomizations = {
-    ...(vscode.workspace
-      .getConfiguration("editor")
-      .get<Record<string, unknown>>(
-        "semanticTokenColorCustomizations",
-        {}
-      ) ?? {})
-  };
+  let paletteGeneration = 0;
+  let repairingCustomizations = false;
 
   const mutationEnabled = (): boolean =>
     vscode.workspace
       .getConfiguration("randomTheme")
-      .get<boolean>("mutation.enabled", true);
+      .get<boolean>("mutation.enabled", false);
 
   const getMutationIntervalMs = (): number =>
     Math.max(
@@ -293,12 +417,127 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     Math.max(
       1,
       Math.min(
-        255,
+        10,
         vscode.workspace
           .getConfiguration("randomTheme")
           .get<number>("mutation.maxColorDelta", 5)
       )
     );
+
+  let originalCustomizations = readCustomizationSnapshot();
+  let hasMutationSnapshot = false;
+  const savedSnapshot = context.globalState.get<unknown>(mutationSnapshotKey);
+  const legacySavedSnapshot = context.globalState.get<unknown>(
+    legacyMutationSnapshotKey
+  );
+
+  if (isCustomizationSnapshot(legacySavedSnapshot)) {
+    if (isLegacyGeneratedPayload(legacySavedSnapshot)) {
+      await context.globalState.update(
+        legacyGlobalSnapshotBackupKey,
+        legacySavedSnapshot
+      );
+      output.appendLine(
+        "Discarded a generated color payload saved by an older extension version."
+      );
+    } else {
+      try {
+        await restoreCustomizations(
+          legacySavedSnapshot.workbench,
+          legacySavedSnapshot.tokenColors,
+          legacySavedSnapshot.semanticColors,
+          vscode.ConfigurationTarget.Global
+        );
+        output.appendLine(
+          "Restored global color settings left by an older extension version."
+        );
+      } catch (error) {
+        output.appendLine(
+          `Could not restore older global color settings while user settings are unavailable: ${String(error)}`
+        );
+      }
+    }
+    await context.globalState.update(legacyMutationSnapshotKey, undefined);
+  }
+
+  if (isCustomizationSnapshot(savedSnapshot)) {
+    if (isLegacyGeneratedPayload(savedSnapshot)) {
+      await context.globalState.update(
+        legacyGlobalSnapshotBackupKey,
+        savedSnapshot
+      );
+      await context.globalState.update(mutationSnapshotKey, undefined);
+      output.appendLine(
+        "Discarded a generated workspace snapshot that would have masked themes."
+      );
+    } else {
+      originalCustomizations = savedSnapshot;
+      hasMutationSnapshot = true;
+    }
+  } else if (savedSnapshot !== undefined) {
+    output.appendLine(
+      "Ignoring an invalid saved color customization snapshot; current settings will be preserved."
+    );
+  }
+
+  const globalCustomizations = readGlobalCustomizationSnapshot();
+  const recoveredSnapshot = removeLegacyPalette(
+    await loadThemePalettes(),
+    globalCustomizations
+  );
+
+  if (recoveredSnapshot) {
+    try {
+      await context.globalState.update(
+        legacyGlobalSnapshotBackupKey,
+        globalCustomizations
+      );
+      await restoreCustomizations(
+        recoveredSnapshot.workbench,
+        recoveredSnapshot.tokenColors,
+        recoveredSnapshot.semanticColors,
+        vscode.ConfigurationTarget.Global
+      );
+      output.appendLine(
+        "Removed color overrides left by an older mutation implementation."
+      );
+    } catch (error) {
+      output.appendLine(
+        `Could not remove older global color overrides while user settings are unavailable: ${String(error)}`
+      );
+    }
+  }
+
+  const restoreOriginalCustomizations = async (): Promise<void> => {
+    basePalette = undefined;
+    paletteGeneration++;
+    while (mutating) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    if (!isLegacyGeneratedPayload(originalCustomizations)) {
+      await restoreCustomizations(
+        originalCustomizations.workbench,
+        originalCustomizations.tokenColors,
+        originalCustomizations.semanticColors,
+        vscode.ConfigurationTarget.Workspace
+      );
+    }
+    await context.globalState.update(mutationSnapshotKey, undefined);
+    hasMutationSnapshot = false;
+  };
+
+  const preserveOriginalCustomizations = async (): Promise<void> => {
+    if (hasMutationSnapshot) {
+      return;
+    }
+
+    originalCustomizations = readCustomizationSnapshot();
+    await context.globalState.update(
+      mutationSnapshotKey,
+      originalCustomizations
+    );
+    hasMutationSnapshot = true;
+  };
 
   const scheduleMutation = (): void => {
     if (mutationTimer) {
@@ -306,7 +545,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       mutationTimer = undefined;
     }
 
-    if (!mutationEnabled() || !activePalette) {
+    if (!mutationEnabled() || !basePalette) {
       return;
     }
 
@@ -316,18 +555,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
 
   const mutateOnce = async (): Promise<void> => {
-    if (!mutationEnabled() || !activePalette || mutating) {
+    if (!mutationEnabled() || !basePalette || mutating) {
       return;
     }
 
     mutating = true;
     try {
-      activePalette = mutatePalette(activePalette, getMutationDelta());
       await applyPalette(
-        activePalette,
-        originalWorkbenchCustomizations,
-        originalTokenCustomizations,
-        originalSemanticCustomizations
+        mutatePalette(basePalette, getMutationDelta()),
+        originalCustomizations.workbench,
+        originalCustomizations.tokenColors,
+        originalCustomizations.semanticColors
       );
     } catch (error) {
       output.appendLine(`Color mutation failed: ${String(error)}`);
@@ -337,9 +575,25 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
 
   const resetMutationPalette = async (): Promise<void> => {
-    activePalette = await loadThemePalette(getCurrentTheme());
+    if (!mutationEnabled()) {
+      basePalette = undefined;
+      paletteGeneration++;
+      scheduleMutation();
+      return;
+    }
 
-    if (!activePalette) {
+    await preserveOriginalCustomizations();
+    basePalette = undefined;
+    const generation = ++paletteGeneration;
+    const palette = await loadThemePalette(getCurrentTheme());
+
+    if (generation !== paletteGeneration) {
+      return;
+    }
+
+    basePalette = palette;
+    if (!basePalette) {
+      await restoreOriginalCustomizations();
       output.appendLine(
         `Cannot mutate "${getCurrentTheme()}" because its theme file is not visible to this extension host.`
       );
@@ -347,16 +601,52 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       return;
     }
 
+    while (mutating) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    if (generation !== paletteGeneration) {
+      return;
+    }
+
     output.appendLine(
-      `Loaded ${Object.keys(activePalette.workbench).length} workbench colors and ${activePalette.tokenRules.length} token rules from "${getCurrentTheme()}".`
+      `Loaded ${Object.keys(basePalette.workbench).length} workbench colors and ${basePalette.tokenRules.length} token rules from "${getCurrentTheme()}".`
     );
     await applyPalette(
-      activePalette,
-      originalWorkbenchCustomizations,
-      originalTokenCustomizations,
-      originalSemanticCustomizations
+      basePalette,
+      originalCustomizations.workbench,
+      originalCustomizations.tokenColors,
+      originalCustomizations.semanticColors
     );
     scheduleMutation();
+  };
+
+  const repairCustomizationScope = async (
+    snapshot: CustomizationSnapshot,
+    target: vscode.ConfigurationTarget
+  ): Promise<boolean> => {
+    if (!isLegacyGeneratedPayload(snapshot)) {
+      return false;
+    }
+
+    repairingCustomizations = true;
+    try {
+      await context.globalState.update(
+        `${legacyGlobalSnapshotBackupKey}.${target}`,
+        snapshot
+      );
+      await restoreCustomizations(
+        undefined,
+        undefined,
+        undefined,
+        target
+      );
+      output.appendLine(
+        `Removed a recurring generated color payload from the ${target === vscode.ConfigurationTarget.Global ? "global" : "workspace"} scope.`
+      );
+      return true;
+    } finally {
+      repairingCustomizations = false;
+    }
   };
 
   const updateThemeStatus = (): void => {
@@ -387,8 +677,33 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
     rotating = true;
     try {
-      await rotateToRandomTheme();
+      if (!mutationEnabled()) {
+        await repairCustomizationScope(
+          readGlobalCustomizationSnapshot(),
+          vscode.ConfigurationTarget.Global
+        );
+        await repairCustomizationScope(
+          readCustomizationSnapshot(),
+          vscode.ConfigurationTarget.Workspace
+        );
+      }
+      const selectedTheme = await rotateToRandomTheme();
+      if (selectedTheme && getCurrentTheme() !== selectedTheme) {
+        throw new Error(
+          `VS Code did not apply the selected theme "${selectedTheme}".`
+        );
+      }
       updateThemeStatus();
+      if (!mutationEnabled()) {
+        await repairCustomizationScope(
+          readGlobalCustomizationSnapshot(),
+          vscode.ConfigurationTarget.Global
+        );
+        await repairCustomizationScope(
+          readCustomizationSnapshot(),
+          vscode.ConfigurationTarget.Workspace
+        );
+      }
       await resetMutationPalette();
     } catch (error) {
       output.appendLine(`Theme rotation failed: ${String(error)}`);
@@ -416,6 +731,37 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const commands = [
     vscode.commands.registerCommand("random-theme.rotate-now", rotateAndReset),
     vscode.commands.registerCommand(
+      "random-theme.repair-legacy-colors",
+      async () => {
+        const customizations = readGlobalCustomizationSnapshot();
+        const recovered = removeLegacyPalette(
+          await loadThemePalettes(),
+          customizations
+        );
+
+        if (!recovered) {
+          void vscode.window.showInformationMessage(
+            "No legacy Random Theme Rotator color payload was found."
+          );
+          return;
+        }
+
+        await context.globalState.update(
+          legacyGlobalSnapshotBackupKey,
+          customizations
+        );
+        await restoreCustomizations(
+          recovered.workbench,
+          recovered.tokenColors,
+          recovered.semanticColors,
+          vscode.ConfigurationTarget.Global
+        );
+        void vscode.window.showInformationMessage(
+          "Legacy Random Theme Rotator colors were removed. Change themes to confirm their original palettes are restored."
+        );
+      }
+    ),
+    vscode.commands.registerCommand(
       "random-theme.toggle-mutation",
       async () => {
         const enabled = mutationEnabled();
@@ -424,7 +770,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           .update(
             "mutation.enabled",
             !enabled,
-            vscode.ConfigurationTarget.Global
+            vscode.workspace.workspaceFolders
+              ? vscode.ConfigurationTarget.Workspace
+              : vscode.ConfigurationTarget.Global
           );
       }
     ),
@@ -447,15 +795,45 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   updateThemeStatus();
   scheduleRotation();
   countdownTimer = setInterval(updateCountdownStatus, 1000);
-  void resetMutationPalette();
 
   const configListener = vscode.workspace.onDidChangeConfiguration((event) => {
+    if (
+      !mutationEnabled() &&
+      !repairingCustomizations &&
+      (event.affectsConfiguration("workbench.colorCustomizations") ||
+        event.affectsConfiguration("editor.tokenColorCustomizations") ||
+        event.affectsConfiguration("editor.semanticTokenColorCustomizations"))
+    ) {
+      void (async () => {
+        await repairCustomizationScope(
+          readGlobalCustomizationSnapshot(),
+          vscode.ConfigurationTarget.Global
+        );
+        await repairCustomizationScope(
+          readCustomizationSnapshot(),
+          vscode.ConfigurationTarget.Workspace
+        );
+      })();
+    }
+
     if (event.affectsConfiguration("randomTheme.intervalMinutes")) {
       scheduleRotation();
     }
 
     if (event.affectsConfiguration("workbench.colorTheme")) {
       updateThemeStatus();
+      if (!mutationEnabled()) {
+        void (async () => {
+          await repairCustomizationScope(
+            readGlobalCustomizationSnapshot(),
+            vscode.ConfigurationTarget.Global
+          );
+          await repairCustomizationScope(
+            readCustomizationSnapshot(),
+            vscode.ConfigurationTarget.Workspace
+          );
+        })();
+      }
       void resetMutationPalette();
     }
 
@@ -465,11 +843,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           clearInterval(mutationTimer);
           mutationTimer = undefined;
         }
-        void restoreCustomizations(
-          originalWorkbenchCustomizations,
-          originalTokenCustomizations,
-          originalSemanticCustomizations
-        );
+        void restoreOriginalCustomizations();
       } else {
         void resetMutationPalette();
       }
@@ -493,6 +867,23 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
     })
   );
+
+  cleanupOnDeactivate = async () => {
+    if (!hasMutationSnapshot) {
+      return;
+    }
+    await restoreOriginalCustomizations();
+  };
+
+  if (mutationEnabled()) {
+    await preserveOriginalCustomizations();
+    await resetMutationPalette();
+  } else if (hasMutationSnapshot) {
+    await restoreOriginalCustomizations();
+  }
 }
 
-export function deactivate(): void {}
+export async function deactivate(): Promise<void> {
+  await cleanupOnDeactivate?.();
+  cleanupOnDeactivate = undefined;
+}
